@@ -1,97 +1,67 @@
-﻿using Smartwyre.DeveloperTest.Data;
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using Smartwyre.DeveloperTest.Data;
 using Smartwyre.DeveloperTest.Types;
 
 namespace Smartwyre.DeveloperTest.Services;
 
+/// <summary>
+/// Service for calculating rebates using the strategy pattern
+/// </summary>
 public class RebateService : IRebateService
 {
+    private readonly IRebateDataStore _rebateDataStore;
+    private readonly IProductDataStore _productDataStore;
+    private readonly IEnumerable<IIncentiveCalculationStrategy> _strategies;
+
+    /// <summary>
+    /// Initializes a new instance of the RebateService
+    /// </summary>
+    /// <param name="rebateDataStore">The rebate data store</param>
+    /// <param name="productDataStore">The product data store</param>
+    /// <param name="strategies">The collection of incentive calculation strategies</param>
+    public RebateService(
+        IRebateDataStore rebateDataStore,
+        IProductDataStore productDataStore,
+        IEnumerable<IIncentiveCalculationStrategy> strategies)
+    {
+        _rebateDataStore = rebateDataStore ?? throw new ArgumentNullException(nameof(rebateDataStore));
+        _productDataStore = productDataStore ?? throw new ArgumentNullException(nameof(productDataStore));
+        _strategies = strategies ?? throw new ArgumentNullException(nameof(strategies));
+    }
+
+    /// <summary>
+    /// Calculates a rebate based on the provided request
+    /// </summary>
+    /// <param name="request">The rebate calculation request</param>
+    /// <returns>The calculation result</returns>
     public CalculateRebateResult Calculate(CalculateRebateRequest request)
     {
-        var rebateDataStore = new RebateDataStore();
-        var productDataStore = new ProductDataStore();
-
-        Rebate rebate = rebateDataStore.GetRebate(request.RebateIdentifier);
-        Product product = productDataStore.GetProduct(request.ProductIdentifier);
-
-        var result = new CalculateRebateResult();
-
-        var rebateAmount = 0m;
-
-        switch (rebate.Incentive)
+        if (request == null)
         {
-            case IncentiveType.FixedCashAmount:
-                if (rebate == null)
-                {
-                    result.Success = false;
-                }
-                else if (!product.SupportedIncentives.HasFlag(SupportedIncentiveType.FixedCashAmount))
-                {
-                    result.Success = false;
-                }
-                else if (rebate.Amount == 0)
-                {
-                    result.Success = false;
-                }
-                else
-                {
-                    rebateAmount = rebate.Amount;
-                    result.Success = true;
-                }
-                break;
-
-            case IncentiveType.FixedRateRebate:
-                if (rebate == null)
-                {
-                    result.Success = false;
-                }
-                else if (product == null)
-                {
-                    result.Success = false;
-                }
-                else if (!product.SupportedIncentives.HasFlag(SupportedIncentiveType.FixedRateRebate))
-                {
-                    result.Success = false;
-                }
-                else if (rebate.Percentage == 0 || product.Price == 0 || request.Volume == 0)
-                {
-                    result.Success = false;
-                }
-                else
-                {
-                    rebateAmount += product.Price * rebate.Percentage * request.Volume;
-                    result.Success = true;
-                }
-                break;
-
-            case IncentiveType.AmountPerUom:
-                if (rebate == null)
-                {
-                    result.Success = false;
-                }
-                else if (product == null)
-                {
-                    result.Success = false;
-                }
-                else if (!product.SupportedIncentives.HasFlag(SupportedIncentiveType.AmountPerUom))
-                {
-                    result.Success = false;
-                }
-                else if (rebate.Amount == 0 || request.Volume == 0)
-                {
-                    result.Success = false;
-                }
-                else
-                {
-                    rebateAmount += rebate.Amount * request.Volume;
-                    result.Success = true;
-                }
-                break;
+            throw new ArgumentNullException(nameof(request));
         }
 
+        // Retrieve rebate and product data
+        var rebate = _rebateDataStore.GetRebate(request.RebateIdentifier);
+        var product = _productDataStore.GetProduct(request.ProductIdentifier);
+
+        // Find the appropriate strategy for the rebate's incentive type
+        var strategy = _strategies.FirstOrDefault(s => s.CanHandle(rebate?.Incentive ?? IncentiveType.FixedCashAmount));
+        
+        if (strategy == null)
+        {
+            return new CalculateRebateResult { Success = false };
+        }
+
+        // Calculate the rebate using the selected strategy
+        var result = strategy.Calculate(request, rebate, product);
+
+        // Store the calculation result if successful
         if (result.Success)
         {
-            var storeRebateDataStore = new RebateDataStore();
-            storeRebateDataStore.StoreCalculationResult(rebate, rebateAmount);
+            _rebateDataStore.StoreCalculationResult(rebate, result.Amount);
         }
 
         return result;
